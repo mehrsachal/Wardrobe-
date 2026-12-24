@@ -129,3 +129,15 @@ footer .ghost{color:var(--ink)}
 .sync{margin-top:20px;border-top:1px solid var(--line);padding-top:14px}.sync h3{margin:0 0 6px;font-size:18px}
 input[type=email],input[type=password]{border:1px solid var(--line);border-radius:10px;min-height:44px;padding:8px 10px;background:var(--card);font-size:16px;width:100%}
 #syncState{font-size:13px;margin-top:2px}
+
+/* favourites */
+.fav{position:absolute;top:6px;right:6px;width:40px;height:40px;border-radius:999px;background:rgb(0 0 0/.45);display:grid;place-items:center;cursor:pointer}
+.fav svg,.vfav svg,.favchip svg{width:22px;height:22px;fill:none;stroke:#fff;stroke-width:2;stroke-linejoin:round}
+.fav[aria-pressed=true] svg{fill:var(--acc);stroke:var(--acc)}
+.vfav{border:0;background:var(--card);border-radius:999px;width:44px;height:44px;display:grid;place-items:center}
+.vfav svg{stroke:var(--ink)}
+.vfav[aria-pressed=true] svg{fill:var(--acc);stroke:var(--acc)}
+.favchip{display:inline-flex;align-items:center;gap:6px}
+.favchip svg{width:16px;height:16px;stroke:currentColor}
+.favchip[aria-pressed=true] svg{fill:var(--acc);stroke:var(--acc)}
+.ph-h .hbtns{display:flex;gap:8px;flex:none}

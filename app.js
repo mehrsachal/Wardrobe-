@@ -49,7 +49,7 @@ async function getBlob(k) { const r = await tx('blobs', 'readonly', s => s.get(k
 const delBlob = k => tx('blobs', 'readwrite', s => s.delete(k));
 
 // ---------- state ----------
-let items = [], cat = 'All', dec = 'All', current = null, showOrig = false, vDec = 'Undecided';
+let items = [], cat = 'All', dec = 'All', favOnly = false, current = null, showOrig = false, vDec = 'Undecided';
 const urls = new Map(); // blob key -> object URL
 const urlWait = new Map();
 async function urlFor(key) {
@@ -71,11 +71,13 @@ function warn(t) { $('warn').hidden = !t; $('warn').textContent = t || ''; }
 async function save(it, fromCloud) { if (!fromCloud) it.updated = Date.now(); const i = items.findIndex(x => x.id === it.id); if (i >= 0) items[i] = it; else items.unshift(it); await putItem(it); render(); if (!fromCloud) Cloud.queueItem(it.id); }
 
 // ---------- grid ----------
+const HEART = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2 0 3.7 1.2 5 3 1.3-1.8 3-3 5-3 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"/></svg>';
 const STAT = { reading: 'Reading…', rendering: 'Making render…', queued: 'Waiting…', error: 'Needs a retry' };
 function chips() {
   const cc = {}, dc = {};
   items.forEach(i => { cc[i.category] = (cc[i.category] || 0) + 1; dc[i.decision] = (dc[i.decision] || 0) + 1; });
-  $('catRow').innerHTML = ['All', ...CATS.filter(c => cc[c])].map(c => `<button class="chip" data-c="${esc(c)}" aria-pressed="${c === cat}">${esc(c)}${c === 'All' ? '' : ' · ' + cc[c]}</button>`).join('');
+  const nf = items.filter(i => i.fav).length;
+  $('catRow').innerHTML = `<button class="chip favchip" data-fav aria-pressed="${favOnly}">${HEART}Favourites · ${nf}</button>` + ['All', ...CATS.filter(c => cc[c])].map(c => `<button class="chip" data-c="${esc(c)}" aria-pressed="${c === cat}">${esc(c)}${c === 'All' ? '' : ' · ' + cc[c]}</button>`).join('');
   $('decRow').innerHTML = ['All', ...DECS].map(d => `<button class="chip" data-d="${d}" aria-pressed="${d === dec}">${d === 'All' ? 'Any decision' : d}${dc[d] ? ' · ' + dc[d] : ''}</button>`).join('');
   $('stats').innerHTML = [['Pieces', items.length], ['Keep', dc.Keep || 0], ['Donate', dc.Donate || 0], ['Undecided', dc.Undecided || 0]].map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join('');
 }
@@ -84,18 +86,21 @@ async function render() {
   const tick = ++renderTick;
   chips();
   const q = $('q').value.trim().toLowerCase();
-  const list = items.filter(i => (cat === 'All' || i.category === cat) && (dec === 'All' || i.decision === dec) && (!q || [i.item, i.colour, i.location, i.notes, i.category].join(' ').toLowerCase().includes(q)));
+  const list = items.filter(i => (!favOnly || i.fav) && (cat === 'All' || i.category === cat) && (dec === 'All' || i.decision === dec) && (!q || [i.item, i.colour, i.location, i.notes, i.category].join(' ').toLowerCase().includes(q)));
   updRenderAll();
   if (!items.length) { $('count').textContent = ''; $('grid').innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Nothing here yet</b>Tap Start snapping and photograph your clothes one after another.${cfg().key ? '' : '<br><br>Add your OpenRouter key in Settings (⚙︎) so AI can fill in the details and make renders.'}</div>`; return; }
   $('count').textContent = list.length === items.length ? `${items.length} pieces` : `Showing ${list.length} of ${items.length}`;
   const pics = await Promise.all(list.map(i => urlFor(i.renderKey || i.photoKey)));
   if (tick !== renderTick) return;
-  $('grid').innerHTML = list.map((i, n) => `<button class="item" data-id="${esc(i.id)}"><div class="ph">${pics[n] ? `<img class="${i.renderKey ? 'render' : ''}" loading="lazy" alt="" src="${esc(pics[n])}">` : 'No photo'}${STAT[i.status] ? `<span class="busy">${STAT[i.status]}</span>` : ''}</div><div class="meta"><b>${esc(i.item || 'Unnamed piece')}</b><small>${esc([i.category, i.colour].filter(Boolean).join(' · '))}</small><span class="tag t-${esc(i.decision)}">${esc(i.decision)}</span></div></button>`).join('') || `<div class="empty" style="grid-column:1/-1">Nothing matches these filters.</div>`;
+  $('grid').innerHTML = list.map((i, n) => `<button class="item" data-id="${esc(i.id)}"><div class="ph">${pics[n] ? `<img class="${i.renderKey ? 'render' : ''}" loading="lazy" alt="" src="${esc(pics[n])}">` : 'No photo'}${STAT[i.status] ? `<span class="busy">${STAT[i.status]}</span>` : ''}<span class="fav" role="button" tabindex="0" data-fav="${esc(i.id)}" aria-label="Favourite" aria-pressed="${!!i.fav}">${HEART}</span></div><div class="meta"><b>${esc(i.item || 'Unnamed piece')}</b><small>${esc([i.category, i.colour].filter(Boolean).join(' · '))}</small><span class="tag t-${esc(i.decision)}">${esc(i.decision)}</span></div></button>`).join('') || `<div class="empty" style="grid-column:1/-1">${favOnly && !items.some(i => i.fav) ? '<b>No favourites yet</b>Tap the heart on any piece to add it here.' : 'Nothing matches these filters.'}</div>`;
 }
-$('catRow').onclick = e => { const b = e.target.closest('[data-c]'); if (b) { cat = b.dataset.c; render(); } };
+$('catRow').onclick = e => { if (e.target.closest('[data-fav]')) { favOnly = !favOnly; render(); return; } const b = e.target.closest('[data-c]'); if (b) { cat = b.dataset.c; render(); } };
+async function toggleFav(id) { const it = items.find(i => i.id === id); if (!it) return; const x = { ...it, fav: !it.fav }; if (current && current.id === id) { current = { ...current, fav: x.fav }; favBtn(); } await save(x); }
+function favBtn() { const b = $('vFav'); if (!b || !current) return; b.setAttribute('aria-pressed', !!current.fav); b.setAttribute('aria-label', current.fav ? 'Remove from favourites' : 'Add to favourites'); }
 $('decRow').onclick = e => { const b = e.target.closest('[data-d]'); if (b) { dec = b.dataset.d; render(); } };
 $('q').oninput = () => render();
-$('grid').onclick = e => { const b = e.target.closest('.item'); if (b) openView(b.dataset.id); };
+$('grid').onkeydown = e => { const f = e.target.closest('.fav'); if (f && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); toggleFav(f.dataset.fav); } };
+$('grid').onclick = e => { const f = e.target.closest('.fav'); if (f) { e.stopPropagation(); toggleFav(f.dataset.fav); return; } const b = e.target.closest('.item'); if (b) openView(b.dataset.id); };
 
 // ---------- images ----------
 function loadImg(blob) { return new Promise((res, rej) => { const u = URL.createObjectURL(blob), im = new Image(); im.onload = () => res(im); im.onerror = () => { URL.revokeObjectURL(u); rej(new Error('img')); }; im.src = u; }); }
@@ -236,7 +241,7 @@ async function showPic() {
 function openView(id) {
   current = items.find(i => i.id === id); if (!current) return;
   showOrig = false; showPic();
-  $('vTitle').textContent = current.item || 'Unnamed piece';
+  $('vTitle').textContent = current.item || 'Unnamed piece'; favBtn();
   vDec = current.decision || 'Undecided'; seg($('v_dec'), vDec, d => { vDec = d; saveView(); });
   $('v_item').value = current.item || ''; $('v_cat').value = current.category || 'Other'; $('v_col').value = current.colour || ''; $('v_sea').value = current.season || 'All year'; $('v_con').value = current.condition || 'Good'; $('v_loc').value = current.location || ''; $('v_note').value = current.notes || '';
   $('vMsg').textContent = current.status === 'error' ? current.error || '' : (STAT[current.status] || '');
@@ -249,6 +254,7 @@ async function saveView() {
   current = it; await save(it); $('vTitle').textContent = it.item || 'Unnamed piece'; $('vMsg').textContent = 'Saved.';
 }
 $('vForm').onsubmit = e => { e.preventDefault(); saveView(); };
+$('vFav').onclick = () => { if (current) toggleFav(current.id); };
 $('vSwap').onclick = () => { showOrig = !showOrig; showPic(); };
 $('vRender').onclick = async () => {
   if (!current) return; if (!cfg().key) { $('vMsg').textContent = 'Add your OpenRouter key in Settings first.'; return; }
@@ -347,7 +353,7 @@ $('s_test').onclick = async () => {
 function updRenderAll() { const n = items.filter(i => !i.renderKey && !['reading', 'rendering', 'queued'].includes(i.status)).length; const b = $('renderAllBtn'); b.hidden = !n || !cfg().key; b.textContent = `Make missing renders (${n}, about $${(n * 0.04).toFixed(2)})`; }
 $('renderAllBtn').onclick = async () => { for (const it of items.filter(i => !i.renderKey && !['reading', 'rendering', 'queued'].includes(i.status))) { const x = { ...it, status: 'queued' }; await save(x); enqueue(x.id, true); } };
 const csvQ = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-function csv() { const cols = ['Item', 'Category', 'Colour', 'Season', 'Condition', 'Decision', "Where it's kept", 'Notes', 'AI suggestion', 'Added']; return [cols, ...items.map(i => [i.item, i.category, i.colour, i.season, i.condition, i.decision, i.location, i.notes, i.aiSuggest, new Date(i.added).toLocaleDateString()])].map(r => r.map(csvQ).join(',')).join('\n'); }
+function csv() { const cols = ['Item', 'Category', 'Colour', 'Season', 'Condition', 'Decision', "Where it's kept", 'Notes', 'AI suggestion', 'Added', 'Favourite']; return [cols, ...items.map(i => [i.item, i.category, i.colour, i.season, i.condition, i.decision, i.location, i.notes, i.aiSuggest, new Date(i.added).toLocaleDateString(), i.fav ? 'Yes' : ''])].map(r => r.map(csvQ).join(',')).join('\n'); }
 function dlBlob(b, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
 $('csvBtn').onclick = () => dlBlob(new Blob([csv()], { type: 'text/csv' }), 'wardrobe.csv');
 $('exportBtn').onclick = async () => {
