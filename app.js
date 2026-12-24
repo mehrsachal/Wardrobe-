@@ -9,7 +9,9 @@ const SEAS = ['All year','Summer','Winter','Spring & autumn'];
 const CONS = ['Good','New','Worn','Damaged'];
 const DECS = ['Keep','Donate','Repair','Undecided'];
 const API = 'https://openrouter.ai/api/v1';
-const DEF = { rmodel: 'google/gemini-3.1-flash-lite-image', tmodel: 'google/gemini-2.5-flash', auto: true };
+const DEF = { rmodel: 'google/gemini-3.1-flash-lite-image', tmodel: 'google/gemini-3.1-flash-lite', auto: true };
+// Models OpenRouter no longer serves, mapped to their replacement.
+const RETIRED = { 'google/gemini-2.5-flash': DEF.tmodel, 'google/gemini-2.5-flash-lite': DEF.tmodel };
 const $ = id => document.getElementById(id);
 
 // ---------- settings ----------
@@ -18,7 +20,7 @@ const LS = {
   set(k, v) { try { localStorage.setItem('wardrobe.' + k, JSON.stringify(v)); } catch (e) {} },
   del(k) { try { localStorage.removeItem('wardrobe.' + k); } catch (e) {} }
 };
-const cfg = () => ({ key: LS.get('key', ''), rmodel: LS.get('rmodel', DEF.rmodel) || DEF.rmodel, tmodel: LS.get('tmodel', DEF.tmodel) || DEF.tmodel, auto: LS.get('auto', DEF.auto) });
+const cfg = () => ({ key: LS.get('key', ''), rmodel: LS.get('rmodel', DEF.rmodel) || DEF.rmodel, tmodel: (t => RETIRED[t] || t)(LS.get('tmodel', DEF.tmodel) || DEF.tmodel), auto: LS.get('auto', DEF.auto) });
 
 // ---------- IndexedDB ----------
 let dbp = null;
@@ -132,13 +134,23 @@ const DETAILS = `You are cataloguing a man's wardrobe in Pakistan from one photo
 Reply with only a JSON object, no other text:
 {"item":"short name, 2-5 words, e.g. Navy cotton polo shirt","category":one of ${JSON.stringify(CATS)},"colour":"main colour(s)","season":one of ${JSON.stringify(SEAS)},"condition":one of ${JSON.stringify(CONS)},"notes":"one short useful detail such as fabric, pattern or brand if visible, else empty","suggest":one of ["Keep","Donate","Repair"] based on visible wear and how wearable it looks,"reason":"under 10 words, why"}
 If you cannot see any clothing, use "item":"Unclear photo" and "category":"Other".`;
+// Sends a chat request to the details model. If that model is gone from OpenRouter, tries the default one.
+async function chat(content, extra) {
+  const body = m => ({ model: m, messages: [{ role: 'user', content }], temperature: 0.3, max_tokens: 3000, reasoning: { effort: 'minimal' }, ...extra });
+  let j;
+  try { j = await call('/chat/completions', body(cfg().tmodel)); }
+  catch (e) { if (cfg().tmodel === DEF.tmodel || ![400, 404].includes(e.status)) throw e; j = await call('/chat/completions', body(DEF.tmodel)); }
+  const msg = j && j.choices && j.choices[0] && j.choices[0].message || {};
+  const t = msg.content;
+  const text = Array.isArray(t) ? t.map(p => p.text || '').join('') : String(t || '');
+  const links = (msg.annotations || []).filter(a => a && a.type === 'url_citation' && a.url_citation && /^https:\/\//.test(a.url_citation.url || '')).map(a => ({ url: a.url_citation.url, title: a.url_citation.title || '' }));
+  return { text, links };
+}
+function parseJson(text) { const m = text.match(/\{[\s\S]*\}/); if (!m) throw new ApiError('The AI gave no usable answer. Try again.', 0); try { return JSON.parse(m[0]); } catch (e) { throw new ApiError('The AI answer was cut off. Try again.', 0); } }
 async function readDetails(blob) {
   const img = await toDataUrl(blob);
-  const j = await call('/chat/completions', { model: cfg().tmodel, messages: [{ role: 'user', content: [{ type: 'text', text: DETAILS }, { type: 'image_url', image_url: { url: img } }] }], temperature: 0.2, max_tokens: 400 });
-  const t = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
-  const text = Array.isArray(t) ? t.map(p => p.text || '').join('') : String(t || '');
-  const m = text.match(/\{[\s\S]*\}/); if (!m) throw new ApiError('The details model gave no answer.', 0);
-  const r = JSON.parse(m[0]);
+  const { text } = await chat([{ type: 'text', text: DETAILS }, { type: 'image_url', image_url: { url: img } }], { temperature: 0.2 });
+  const r = parseJson(text);
   return { item: String(r.item || '').slice(0, 60), category: pick(r.category, CATS, 'Other'), colour: String(r.colour || '').slice(0, 40), season: pick(r.season, SEAS, 'All year'), condition: pick(r.condition, CONS, 'Good'), notes: String(r.notes || '').slice(0, 120), aiSuggest: pick(r.suggest, ['Keep', 'Donate', 'Repair'], ''), aiReason: String(r.reason || '').slice(0, 80) };
 }
 function renderPrompt(it) {
@@ -148,8 +160,11 @@ async function makeRender(it) {
   const photo = (await getBlob(it.photoKey)) || (await Cloud.fetchBlob(it.photoKey));
   const img = await toDataUrl(photo);
   const j = await call('/images', { model: cfg().rmodel, prompt: renderPrompt(it), input_references: [{ type: 'image_url', image_url: { url: img } }], aspect_ratio: '1:1' });
+  return imgFromResp(j);
+}
+async function imgFromResp(j) {
   const d = j && j.data && j.data[0];
-  if (!d) throw new ApiError('The render model gave no picture.', 0);
+  if (!d) throw new ApiError('The picture model gave no picture.', 0);
   if (d.b64_json) return b64ToBlob(d.b64_json, d.media_type || 'image/png');
   if (d.url && /^https:\/\//.test(d.url)) { const r = await fetch(d.url); if (r.ok) return await r.blob(); }
   if (d.url && /^data:image\//.test(d.url)) { const [h, b] = d.url.split(','); return b64ToBlob(b, h.slice(5, h.indexOf(';'))); }
@@ -164,9 +179,14 @@ async function work({ id, render: doRender }) {
   let it = items.find(i => i.id === id); if (!it) return;
   const c = cfg(); let problem = '';
   if (!c.key) { it = { ...it, status: '' }; await save(it); warn('Saved on this phone. Add your OpenRouter key in Settings for AI details and renders.'); return; }
-  if (!it.read) {
+  if (!it.read || !it.item) {
     it = { ...it, status: 'reading' }; await save(it); stripSet(id, 'Reading');
-    try { const f = await readDetails((await getBlob(it.photoKey)) || (await Cloud.fetchBlob(it.photoKey))); it = { ...items.find(i => i.id === id), ...f, read: true }; }
+    try {
+      const f = await readDetails((await getBlob(it.photoKey)) || (await Cloud.fetchBlob(it.photoKey)));
+      const cur = items.find(i => i.id === id);
+      // fill only what is still empty or default, so your own edits stay
+      it = { ...cur, read: true, item: cur.item || f.item, category: cur.category && cur.category !== 'Other' ? cur.category : f.category, colour: cur.colour || f.colour, season: cur.season && cur.season !== 'All year' ? cur.season : f.season, condition: cur.condition && cur.condition !== 'Good' ? cur.condition : f.condition, notes: cur.notes || f.notes, aiSuggest: f.aiSuggest, aiReason: f.aiReason };
+    }
     catch (e) { problem = e.message; it = { ...items.find(i => i.id === id) }; }
     if (!items.find(i => i.id === id)) return;
   }
@@ -319,6 +339,168 @@ addEventListener('keydown', e => {
   else if (e.key === 'Escape') document.querySelectorAll('.sheet.open').forEach(closeS);
 });
 
+// ---------- automatic names ----------
+const triedName = new Set();
+function autoName() {
+  if (!cfg().key) return;
+  for (const it of items) if (!it.item && it.photoKey && !TRANSIENT.includes(it.status) && !triedName.has(it.id)) { triedName.add(it.id); enqueue(it.id, false); }
+}
+
+// ---------- what to wear ----------
+const OCCS = ['Everyday', 'Office', 'Wedding / walima', 'Formal dinner', 'Eid / family', 'Going out', 'Gym / sport', 'Travel'];
+const WXS = ['Cold', 'Mild', 'Hot'];
+let occ = LS.get('occ', 'Everyday'), wx = (m => [10, 11, 0, 1].includes(m) ? 'Cold' : [2, 3, 9].includes(m) ? 'Mild' : 'Hot')(new Date().getMonth()), outfits = LS.get('outfits', []);
+function chipRow(el, list, val, set) {
+  el.innerHTML = list.map(v => `<button class="chip" type="button" data-v="${esc(v)}" aria-pressed="${v === val}">${esc(v)}</button>`).join('');
+  el.onclick = e => { const b = e.target.closest('[data-v]'); if (!b) return; set(b.dataset.v); [...el.children].forEach(c => c.setAttribute('aria-pressed', c === b)); };
+}
+const wearable = () => items.filter(i => i.decision !== 'Donate' && !TRANSIENT.includes(i.status));
+const invLine = i => [i.id, i.item || 'Unnamed piece', i.category, i.colour, i.season, i.condition, i.fav ? 'favourite' : '', i.decision === 'Repair' ? 'needs repair' : ''].filter(Boolean).join(' | ');
+async function showMe() {
+  const b = await getBlob('me_photo').catch(() => null); const im = $('meImg');
+  if (b) { dropUrl('me_photo'); im.src = await urlFor('me_photo'); im.hidden = false; $('meLbl').firstChild.textContent = 'Change your photo'; }
+  else { im.hidden = true; $('meLbl').firstChild.textContent = 'Add your photo'; }
+}
+function openWear() {
+  chipRow($('occRow'), OCCS, occ, v => { occ = v; LS.set('occ', v); });
+  chipRow($('wxRow'), WXS, wx, v => { wx = v; });
+  $('wearMsg').textContent = ''; showMe(); drawOutfits(); openS('wearSheet');
+}
+$('wearBtn').onclick = openWear;
+$('meFile').onchange = async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f) return;
+  try { const im = await loadImg(f); const b = await shrink(im, im.naturalWidth, im.naturalHeight, 1280, 0.88); await putBlob('me_photo', b); await showMe(); $('wearMsg').textContent = 'Your photo is saved on this phone.'; }
+  catch (err) { $('wearMsg').textContent = 'That photo could not be opened. Try another one.'; }
+};
+function localOutfits() {
+  const inv = wearable().filter(i => i.decision !== 'Repair');
+  const by = cats => inv.filter(i => cats.includes(i.category)).sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || Math.random() - 0.5);
+  const formal = ['Wedding / walima', 'Formal dinner', 'Eid / family'].includes(occ);
+  const full = by(occ === 'Gym / sport' ? ['Sportswear'] : formal ? ['Suits', 'Kurta & shalwar kameez'] : occ === 'Office' ? ['Uniform', 'Suits'] : ['Kurta & shalwar kameez']);
+  const tops = by(formal || occ === 'Office' ? ['Shirts'] : ['Shirts', 'T-shirts']), bottoms = by(wx === 'Hot' && !formal ? ['Trousers', 'Jeans', 'Shorts'] : ['Trousers', 'Jeans']);
+  const outer = wx === 'Cold' ? by(formal ? ['Waistcoats', 'Jackets & coats'] : ['Jackets & coats', 'Sweaters & hoodies']) : [], shoes = by(['Shoes']);
+  const out = [];
+  for (let n = 0; n < 3; n++) {
+    const base = full[n] ? [full[n]] : tops[n] && bottoms[n % Math.max(1, bottoms.length)] ? [tops[n], bottoms[n % bottoms.length]] : [];
+    if (!base.length) continue;
+    const ids = [...base, outer[n % Math.max(1, outer.length)], shoes[n % Math.max(1, shoes.length)]].filter(Boolean).map(i => i.id);
+    out.push({ title: `${occ} look ${n + 1}`, ids: [...new Set(ids)], why: 'Picked on this phone from your pieces, favourites first.', missing: shoes.length ? '' : 'Shoes' });
+  }
+  return out;
+}
+$('wearGo').onclick = async () => {
+  const inv = wearable(), m = $('wearMsg'), btn = $('wearGo');
+  if (inv.length < 2) { m.textContent = 'Add a few more pieces first.'; return; }
+  if (!cfg().key) { outfits = localOutfits(); LS.set('outfits', outfits); drawOutfits(); m.textContent = outfits.length ? 'Quick picks made on this phone. Add your OpenRouter key in Settings for smarter ones.' : 'Not enough named pieces yet to put an outfit together.'; return; }
+  btn.disabled = true; m.textContent = 'Putting outfits together…';
+  try {
+    const note = $('wearNote').value.trim();
+    const prompt = `You are a men's stylist helping a man in Pakistan choose what to wear from his own wardrobe.
+Occasion: ${occ}. Weather: ${wx}.${note ? ' His note: ' + note : ''}
+His wardrobe, one piece per line as id | name | category | colour | season | condition | flags:
+${inv.map(invLine).join('\n')}
+Suggest 3 different complete outfits using only pieces from this list, by their exact ids. Prefer favourites when they fit. Avoid pieces that need repair. A kurta or shalwar kameez can be a whole outfit with shoes. Match colours well and suit the occasion and weather. If something important is missing, such as shoes or a jacket, name it in "missing".
+Reply with only JSON: {"outfits":[{"title":"short name","ids":["id"],"why":"one sentence","missing":"what would complete it, or empty"}]}`;
+    const r = parseJson((await chat(prompt, { temperature: 0.8 })).text);
+    const ok = new Set(items.map(i => i.id));
+    outfits = (r.outfits || []).map(o => ({ title: String(o.title || 'Outfit').slice(0, 60), ids: [...new Set((o.ids || []).map(String).filter(x => ok.has(x)))].slice(0, 6), why: String(o.why || '').slice(0, 200), missing: String(o.missing || '').slice(0, 80) })).filter(o => o.ids.length);
+    LS.set('outfits', outfits); m.textContent = outfits.length ? '' : 'No outfit came back. Try again.'; drawOutfits();
+  } catch (e) { m.textContent = e.message; }
+  finally { btn.disabled = false; }
+};
+let outTick = 0;
+async function drawOutfits() {
+  const tick = ++outTick, box = $('wearOut'); const list = outfits.map(o => ({ ...o, pieces: o.ids.map(id => items.find(i => i.id === id)).filter(Boolean) })).filter(o => o.pieces.length);
+  if (!list.length) { box.innerHTML = ''; return; }
+  const pics = await Promise.all(list.map(o => Promise.all(o.pieces.map(p => urlFor(p.renderKey || p.photoKey)))));
+  if (tick !== outTick) return;
+  box.innerHTML = list.map((o, n) => `<div class="card"><b>${esc(o.title)}</b>
+    <div class="othumbs">${o.pieces.map((p, k) => `<button type="button" class="othumb" data-open="${esc(p.id)}">${pics[n][k] ? `<img alt="" src="${esc(pics[n][k])}">` : ''}<span>${esc(p.item || p.category)}</span></button>`).join('')}</div>
+    ${o.why ? `<p class="small">${esc(o.why)}</p>` : ''}${o.missing ? `<p class="small"><b>Missing:</b> ${esc(o.missing)}</p>` : ''}
+    <div class="acts"><button class="ghost" type="button" data-try="${n}">Try it on</button>${o.missing ? `<button class="ghost" type="button" data-shopfor="${esc(o.missing)}">Find ${esc(o.missing.toLowerCase())} in shops</button>` : ''}</div></div>`).join('');
+  box.onclick = e => {
+    const o = e.target.closest('[data-open]'); if (o) { openView(o.dataset.open); return; }
+    const t = e.target.closest('[data-try]'); if (t) { const x = list[+t.dataset.try]; tryOn(x.pieces, '', x.title); return; }
+    const s = e.target.closest('[data-shopfor]'); if (s) { closeS($('wearSheet')); openShop(`${s.dataset.shopfor} to go with my ${occ.toLowerCase()} outfit`); }
+  };
+}
+
+// ---------- try it on ----------
+let tryBlob = null;
+async function tryOn(pieces, text, title) {
+  $('tryTitle').textContent = title ? 'Try on: ' + title : 'Try it on';
+  $('tryImg').hidden = true; $('trySave').hidden = true; openS('trySheet');
+  const m = $('tryMsg');
+  if (!cfg().key) { m.textContent = 'Add your OpenRouter key in Settings first.'; return; }
+  const me = await getBlob('me_photo').catch(() => null);
+  if (!me) { m.textContent = 'Add a photo of yourself first: open What to wear and tap Add your photo.'; return; }
+  m.textContent = 'Dressing you up… this takes about half a minute and costs about 5 US cents.';
+  try {
+    const ps = pieces.slice(0, 4), refs = [me];
+    for (const p of ps) { const b = (await getBlob(p.renderKey || p.photoKey)) || (await Cloud.fetchBlob(p.renderKey || p.photoKey)); if (b) refs.push(b); }
+    const urls = [];
+    for (const b of refs) { const im = await loadImg(b); urls.push(await toDataUrl(await shrink(im, im.naturalWidth, im.naturalHeight, 1024, 0.88))); }
+    const clothes = ps.length ? `The other images show clothes from his wardrobe: ${ps.map((p, k) => `image ${k + 2} is ${p.item || p.category}`).join('; ')}. Dress him in exactly these clothes, keeping each garment's colours, fabric, patterns and details.` : '';
+    const prompt = `The first image is a photo of a man. ${clothes}${text ? ` Dress him in: ${text}.` : ''} Make one realistic photo of the same man, with the same face, skin tone, hair, beard, build and height, wearing this outfit. Full-length view, standing naturally, soft daylight, plain light background. Keep his face exactly as it is. No text, no watermark.`;
+    const j = await call('/images', { model: cfg().rmodel, prompt, input_references: urls.map(u => ({ type: 'image_url', image_url: { url: u } })), aspect_ratio: '3:4' });
+    tryBlob = await imgFromResp(j);
+    const im = $('tryImg'); if (im.src.startsWith('blob:')) URL.revokeObjectURL(im.src);
+    im.src = URL.createObjectURL(tryBlob); im.hidden = false; $('trySave').hidden = false; m.textContent = 'This is an AI picture, so small details can differ from your real clothes.';
+  } catch (e) { m.textContent = e.message || 'The try-on did not work. Try again.'; }
+}
+$('trySave').onclick = () => { if (!tryBlob) return; const a = document.createElement('a'); a.href = URL.createObjectURL(tryBlob); a.download = 'try-on.' + (/png/.test(tryBlob.type) ? 'png' : 'jpg'); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); };
+$('vTry').onclick = () => { if (current) tryOn([current], '', current.item || 'this piece'); };
+
+// ---------- shops ----------
+const SHOPCHIPS = ['Fill gaps in my wardrobe', 'Walima outfit', 'Winter jacket', 'Formal shoes', 'Kurta', 'Casual shirts'];
+let shopPick = SHOPCHIPS[0], shops = LS.get('shops', null);
+function openShop(q) {
+  $('shopArea').value = LS.get('area', '');
+  if (q) { $('shopQ').value = q; shopPick = ''; }
+  chipRow($('shopChips'), SHOPCHIPS, q ? '' : shopPick, v => { shopPick = v; $('shopQ').value = ''; });
+  $('shopMsg').textContent = ''; drawShops(); openS('shopSheet');
+}
+$('shopBtn').onclick = () => openShop();
+function wardrobeSummary() {
+  const inv = wearable(), cc = {};
+  inv.forEach(i => { cc[i.category] = (cc[i.category] || 0) + 1; });
+  const named = inv.filter(i => i.item).map(i => i.item + (i.fav ? ' (favourite)' : '')).slice(0, 80);
+  return `${inv.length} pieces. By category: ${Object.entries(cc).map(([k, v]) => k + ' ' + v).join(', ')}. Pieces: ${named.join('; ')}.`;
+}
+$('shopGo').onclick = async () => {
+  const area = $('shopArea').value.trim(), m = $('shopMsg'), btn = $('shopGo');
+  LS.set('area', area); Cloud.pushSettings();
+  if (!area) { m.textContent = 'Type your area first.'; return; }
+  if (!cfg().key) { m.textContent = 'Add your OpenRouter key in Settings first.'; return; }
+  const want = $('shopQ').value.trim() || shopPick || 'Fill gaps in my wardrobe';
+  btn.disabled = true; m.textContent = 'Searching shops… this takes up to a minute.';
+  try {
+    const prompt = `Find real clothing shops in or near ${area}, Pakistan, for a man who wants: ${want}.
+His wardrobe, so you avoid repeats and match colours: ${wardrobeSummary()}
+Search the web. Suggest 3 to 5 things to buy. For each, give 1 to 3 real shops, markets or brand outlets in or near ${area} where he can get it, and a rough price in PKR when the sources show one. Use only shops your search results support. Do not invent shops, addresses or links.
+Reply with only JSON: {"suggestions":[{"what":"item to buy","why":"one sentence","price":"rough PKR range or empty","shops":[{"name":"","where":"area or address","url":"a link from your search results, or empty"}]}]}`;
+    const { text, links } = await chat(prompt, { plugins: [{ id: 'web', max_results: 8 }], temperature: 0.4 });
+    const r = parseJson(text);
+    const hosts = new Set(links.map(l => { try { return new URL(l.url).hostname; } catch (e) { return ''; } }));
+    const safe = u => { try { const x = new URL(u); return x.protocol === 'https:' && hosts.has(x.hostname) ? x.href : ''; } catch (e) { return ''; } };
+    const seen = new Set();
+    shops = { area, want, at: Date.now(),
+      list: (r.suggestions || []).slice(0, 6).map(sg => ({ what: String(sg.what || '').slice(0, 80), why: String(sg.why || '').slice(0, 200), price: String(sg.price || '').slice(0, 40), shops: (sg.shops || []).slice(0, 3).map(sh => ({ name: String(sh.name || '').slice(0, 80), where: String(sh.where || '').slice(0, 120), url: safe(sh.url || '') })).filter(sh => sh.name) })).filter(sg => sg.what),
+      sources: links.filter(l => !seen.has(l.url) && seen.add(l.url)).slice(0, 8) };
+    LS.set('shops', shops); m.textContent = shops.list.length ? '' : 'Nothing useful came back. Try different words.'; drawShops();
+  } catch (e) { m.textContent = e.message; }
+  finally { btn.disabled = false; }
+};
+function drawShops() {
+  const box = $('shopOut'); if (!shops || !shops.list || !shops.list.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<p class="small">For "${esc(shops.want)}" around ${esc(shops.area)}, found ${esc(new Date(shops.at).toLocaleString())}. Check prices and opening hours with the shop before you go.</p>` +
+    shops.list.map((sg, n) => `<div class="card"><b>${esc(sg.what)}</b>${sg.price ? ` <span class="small">· ${esc(sg.price)}</span>` : ''}${sg.why ? `<p class="small">${esc(sg.why)}</p>` : ''}
+    <ul class="shoplist">${sg.shops.map(sh => `<li>${sh.url ? `<a href="${esc(sh.url)}" target="_blank" rel="noopener noreferrer">${esc(sh.name)}</a>` : esc(sh.name)}${sh.where ? ` <span class="small">· ${esc(sh.where)}</span>` : ''}</li>`).join('')}</ul>
+    <div class="acts"><button class="ghost" type="button" data-see="${n}">See it on me</button></div></div>`).join('') +
+    (shops.sources && shops.sources.length ? `<details class="srcs"><summary>Sources</summary><ul>${shops.sources.map(l => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.title || new URL(l.url).hostname)}</a></li>`).join('')}</ul></details>` : '');
+  box.onclick = e => { const b = e.target.closest('[data-see]'); if (b) { const sg = shops.list[+b.dataset.see]; tryOn([], sg.what, sg.what); } };
+}
+
 // ---------- settings ----------
 function openSet() {
   const c = cfg(); $('s_key').value = c.key; $('s_key').type = 'password'; $('s_show').textContent = 'Show';
@@ -333,7 +515,7 @@ $('sForm').onsubmit = e => {
   const k = $('s_key').value.trim(); if (k) LS.set('key', k); else LS.del('key');
   LS.set('rmodel', $('s_rmodel').value.trim() || DEF.rmodel); LS.set('tmodel', $('s_tmodel').value.trim() || DEF.tmodel); LS.set('auto', $('s_auto').checked);
   LS.set('synckey', $('s_synckey').checked);
-  $('sMsg').textContent = Cloud.user ? 'Saved, on this phone and online.' : 'Saved on this phone.'; warn(''); render(); Cloud.pushSettings();
+  $('sMsg').textContent = Cloud.user ? 'Saved, on this phone and online.' : 'Saved on this phone.'; warn(''); render(); Cloud.pushSettings(); autoName();
 };
 $('s_clear').onclick = () => { LS.del('key'); $('s_key').value = ''; $('sMsg').textContent = 'Key removed from this phone.'; };
 $('s_test').onclick = async () => {
@@ -468,6 +650,7 @@ const Cloud = {
       LS.set('seen', [...seen]); this.save(); render();
       await this.pullSettings();
       await this.flush();
+      autoName();
       LS.set('seen', [...new Set([...LS.get('seen', []), ...items.map(i => i.id)])]);
     } catch (e) { this.state('Could not sync just now. Your pieces are still saved on this phone.'); }
   },
@@ -487,15 +670,16 @@ const Cloud = {
   },
   async pushSettings() {
     if (!this.user) return; const c = cfg();
-    const data = { rmodel: c.rmodel, tmodel: c.tmodel, auto: !!c.auto, synckey: !!LS.get('synckey', false) };
+    const data = { rmodel: c.rmodel, tmodel: c.tmodel, auto: !!c.auto, synckey: !!LS.get('synckey', false), area: LS.get('area', '') };
     if (data.synckey && c.key) data.key = c.key;
     try { await this.client().from('user_settings').upsert({ user_id: this.user.id, data, updated_at: new Date().toISOString() }); } catch (e) {}
   },
   async pullSettings() {
     const { data } = await this.client().from('user_settings').select('data').maybeSingle();
     const d = data && data.data; if (!d) { await this.pushSettings(); return; }
-    if (d.rmodel) LS.set('rmodel', d.rmodel); if (d.tmodel) LS.set('tmodel', d.tmodel); if (typeof d.auto === 'boolean') LS.set('auto', d.auto);
+    if (d.rmodel) LS.set('rmodel', d.rmodel); if (d.tmodel) LS.set('tmodel', d.tmodel); if (typeof d.auto === 'boolean') LS.set('auto', d.auto); if (typeof d.area === 'string') LS.set('area', d.area);
     LS.set('synckey', !!d.synckey); if (d.synckey && d.key && !cfg().key) { LS.set('key', d.key); warn(''); }
+    if (RETIRED[d.tmodel]) { LS.set('tmodel', DEF.tmodel); await this.pushSettings(); }
   },
   async signIn(create) {
     if (this.signing) return; this.signing = true; try { return await this._signIn(create); } finally { this.signing = false; }
@@ -535,7 +719,7 @@ $('a_sync').onclick = async () => { $('aMsg').textContent = 'Syncing…'; await 
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   render();
   if (!cfg().key) warn('Add your OpenRouter key in Settings (⚙︎) so AI can fill in the details and make shop-style renders.');
-  Cloud.init();
+  Cloud.init().finally(autoName);
 })();
 window.__wardrobe = { addPhoto, work, items: () => items };
 })();
