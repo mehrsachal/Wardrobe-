@@ -43,18 +43,26 @@ async function tx(store, mode, fn) {
 const putItem = it => tx('items', 'readwrite', s => s.put(it));
 const delItem = id => tx('items', 'readwrite', s => s.delete(id));
 const allItems = () => tx('items', 'readonly', s => s.getAll());
-const putBlob = (k, b) => tx('blobs', 'readwrite', s => s.put(b, k));
-const getBlob = k => tx('blobs', 'readonly', s => s.get(k));
+// Images are stored as raw bytes, because some iPhones refuse to keep Blob objects in IndexedDB.
+async function putBlob(k, b) { const buf = await new Response(b).arrayBuffer(); return tx('blobs', 'readwrite', s => s.put({ t: b.type || 'image/jpeg', buf }, k)); }
+async function getBlob(k) { const r = await tx('blobs', 'readonly', s => s.get(k)); if (!r) return null; if (r instanceof Blob) return r; if (r.buf) return new Blob([r.buf], { type: r.t || 'image/jpeg' }); return null; }
 const delBlob = k => tx('blobs', 'readwrite', s => s.delete(k));
 
 // ---------- state ----------
 let items = [], cat = 'All', dec = 'All', current = null, showOrig = false, vDec = 'Undecided';
 const urls = new Map(); // blob key -> object URL
+const urlWait = new Map();
 async function urlFor(key) {
   if (!key) return '';
   if (urls.has(key)) return urls.get(key);
-  let b = await getBlob(key); if (!b) b = await Cloud.fetchBlob(key); if (!b) return '';
-  const u = URL.createObjectURL(b); urls.set(key, u); return u;
+  if (urlWait.has(key)) return urlWait.get(key);
+  const p = (async () => {
+    let b = null; try { b = await getBlob(key); } catch (e) {}
+    if (!b) b = await Cloud.fetchBlob(key);
+    if (!b) return '';
+    const u = URL.createObjectURL(b); urls.set(key, u); return u;
+  })();
+  urlWait.set(key, p); try { return await p; } finally { urlWait.delete(key); }
 }
 function dropUrl(key) { const u = urls.get(key); if (u) { URL.revokeObjectURL(u); urls.delete(key); } }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -170,7 +178,8 @@ async function work({ id, render: doRender }) {
 }
 async function addPhoto(blob) {
   const id = newId(), k = 'p_' + id;
-  await putBlob(k, blob); Cloud.queueBlob(k);
+  try { await putBlob(k, blob); } catch (e) { $('capMsg').textContent = 'This phone could not save the photo. Check that it has free space and you are not in private browsing.'; return; }
+  Cloud.queueBlob(k);
   const it = { id, photoKey: k, renderKey: '', item: '', category: 'Other', colour: '', season: 'All year', condition: 'Good', decision: 'Undecided', location: $('spot').value.trim(), notes: '', aiSuggest: '', aiReason: '', status: 'queued', added: Date.now(), read: false };
   await save(it);
   round++; $('capCount').textContent = `${round} saved this round`; stripAdd(id, blob);
@@ -426,7 +435,7 @@ const Cloud = {
         LS.set('gone', []);
       }
       this.state('Synced online ✓');
-    } catch (e) { this.state('Not synced yet. It will try again when you are online.'); }
+    } catch (e) { this.state('Not synced yet: ' + (e && e.message ? e.message : 'no connection') + '. Tap Sync now in Settings to try again.'); }
     finally { this.busy = false; }
   },
   async syncAll() {
@@ -458,8 +467,11 @@ const Cloud = {
   },
   async fetchBlob(key) {
     if (!key || !this.user) return null;
-    try { const { data, error } = await this.client().storage.from('wardrobe').download(this.path(key)); if (error || !data) return null; await putBlob(key, data); return data; }
+    let data = null;
+    try { const r = await this.client().storage.from('wardrobe').download(this.path(key)); if (r.error || !r.data) return null; data = r.data; }
     catch (e) { return null; }
+    try { await putBlob(key, data); } catch (e) { /* still show it even if this phone can't keep a copy */ }
+    return data;
   },
   removeBlobs(keys) { if (!this.user) return; this.client().storage.from('wardrobe').remove(keys.map(k => this.path(k))).catch(() => {}); },
   removeItem(it) {
@@ -480,6 +492,9 @@ const Cloud = {
     LS.set('synckey', !!d.synckey); if (d.synckey && d.key && !cfg().key) { LS.set('key', d.key); warn(''); }
   },
   async signIn(create) {
+    if (this.signing) return; this.signing = true; try { return await this._signIn(create); } finally { this.signing = false; }
+  },
+  async _signIn(create) {
     const email = $('a_email').value.trim(), password = $('a_pass').value, m = $('aMsg');
     if (!email || password.length < 8) { m.textContent = 'Type your email and a password of at least 8 characters.'; return; }
     const sb = this.client(); if (!sb) { m.textContent = 'Still loading, try again in a moment.'; return; }
