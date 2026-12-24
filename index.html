@@ -21,6 +21,7 @@
     <div>
       <h1>Wardrobe</h1>
       <p class="sub" id="sub">Snap your clothes. AI names them and makes a shop-style picture.</p>
+      <p class="sub" id="syncState"></p>
     </div>
     <div class="hbtns">
       <button class="add" id="capBtn" type="button">Start snapping</button>
@@ -125,11 +126,29 @@
       <div class="acts"><button class="save" type="submit">Save settings</button><button class="ghost" type="button" id="s_test">Test key</button><button class="ghost danger" type="button" id="s_clear">Remove key</button></div>
       <p class="msg" id="sMsg" role="status"></p>
     </form>
+    <div class="sync">
+      <h3>Online sync</h3>
+      <div id="syncOut">
+        <p class="small">Sign in to keep your pieces, photos and settings online, the same on all your phones. Your account is private to you.</p>
+        <label>Email<input type="email" id="a_email" autocomplete="username" autocapitalize="off"></label>
+        <label>Password<input type="password" id="a_pass" autocomplete="current-password"></label>
+        <div class="acts"><button class="save" type="button" id="a_in">Sign in</button><button class="ghost" type="button" id="a_new">Create my account</button></div>
+        <p class="small">Use Create my account only once, on your first phone. On your other phones, sign in with the same email and password.</p>
+      </div>
+      <div id="syncIn" hidden>
+        <p id="a_who"></p>
+        <label class="chk"><input type="checkbox" id="s_synckey"> Also keep my OpenRouter key online</label>
+        <p class="small">Off: you paste the key once on each phone. On: the key is saved in your private online database so every phone gets it after you sign in, but it is stored there as plain text.</p>
+        <div class="acts"><button class="ghost" type="button" id="a_sync">Sync now</button><button class="ghost danger" type="button" id="a_out">Sign out</button></div>
+      </div>
+      <p class="msg" id="aMsg" role="status"></p>
+    </div>
     <p class="small" id="storeInfo"></p>
   </div>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" defer></script>
 <script src="app.js" defer></script>
 </body>
 </html>

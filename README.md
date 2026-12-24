@@ -6,11 +6,11 @@ A phone-friendly wardrobe app that runs entirely in the browser.
 - **AI details:** a vision model names each piece and fills in category, colour, season, condition and a keep/donate/repair suggestion.
 - **Shop renders:** an image model turns each photo into a clean product shot on a white background. The original photo is always kept.
 - **Decide:** swipe right to keep, left to donate, up to repair.
-- **Your data stays on your phone** (IndexedDB). Use *Export everything* for a zip backup and *Restore a backup* to bring it back.
+- **Online sync:** sign in under Settings and your pieces, photos, renders and settings sync across your phones through a private Supabase project (sign-in plus row level security; photos in a private storage bucket). Without signing in, everything stays on the phone (IndexedDB). *Export everything* makes a zip backup and *Restore a backup* brings it back.
 
 ## AI key
 
-AI uses your own [OpenRouter](https://openrouter.ai) key. Open Settings (⚙︎) and paste it there. It is stored only in your browser's localStorage and is never part of this repository.
+AI uses your own [OpenRouter](https://openrouter.ai) key. Open Settings (⚙︎) and paste it there. It is stored in your browser's localStorage and is never part of this repository. If you tick *Also keep my OpenRouter key online*, it is also saved in your private online database as plain text.
 
 Default models (changeable in Settings):
 

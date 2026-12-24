@@ -53,14 +53,14 @@ const urls = new Map(); // blob key -> object URL
 async function urlFor(key) {
   if (!key) return '';
   if (urls.has(key)) return urls.get(key);
-  const b = await getBlob(key); if (!b) return '';
+  let b = await getBlob(key); if (!b) b = await Cloud.fetchBlob(key); if (!b) return '';
   const u = URL.createObjectURL(b); urls.set(key, u); return u;
 }
 function dropUrl(key) { const u = urls.get(key); if (u) { URL.revokeObjectURL(u); urls.delete(key); } }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 function warn(t) { $('warn').hidden = !t; $('warn').textContent = t || ''; }
-async function save(it) { const i = items.findIndex(x => x.id === it.id); if (i >= 0) items[i] = it; else items.unshift(it); await putItem(it); render(); }
+async function save(it, fromCloud) { if (!fromCloud) it.updated = Date.now(); const i = items.findIndex(x => x.id === it.id); if (i >= 0) items[i] = it; else items.unshift(it); await putItem(it); render(); if (!fromCloud) Cloud.queueItem(it.id); }
 
 // ---------- grid ----------
 const STAT = { reading: 'Reading…', rendering: 'Making render…', queued: 'Waiting…', error: 'Needs a retry' };
@@ -132,7 +132,7 @@ function renderPrompt(it) {
   return `Turn this photo into a professional online-shop product photo of the same garment${it.item ? ' (' + it.item + ')' : ''}. Keep the exact same item: same colours, fabric, pattern, prints, logos, badges, buttons, zips and pockets. Remove the background, hangers, hands, creases and clutter. Show it neatly laid flat or on an invisible mannequin, front view, centred, on a plain pure white studio background with soft even lighting and a gentle shadow. Square image. No text, no watermark, no model.`;
 }
 async function makeRender(it) {
-  const photo = await getBlob(it.photoKey);
+  const photo = (await getBlob(it.photoKey)) || (await Cloud.fetchBlob(it.photoKey));
   const img = await toDataUrl(photo);
   const j = await call('/images', { model: cfg().rmodel, prompt: renderPrompt(it), input_references: [{ type: 'image_url', image_url: { url: img } }], aspect_ratio: '1:1' });
   const d = j && j.data && j.data[0];
@@ -153,13 +153,13 @@ async function work({ id, render: doRender }) {
   if (!c.key) { it = { ...it, status: '' }; await save(it); warn('Saved on this phone. Add your OpenRouter key in Settings for AI details and renders.'); return; }
   if (!it.read) {
     it = { ...it, status: 'reading' }; await save(it); stripSet(id, 'Reading');
-    try { const f = await readDetails(await getBlob(it.photoKey)); it = { ...items.find(i => i.id === id), ...f, read: true }; }
+    try { const f = await readDetails((await getBlob(it.photoKey)) || (await Cloud.fetchBlob(it.photoKey))); it = { ...items.find(i => i.id === id), ...f, read: true }; }
     catch (e) { problem = e.message; it = { ...items.find(i => i.id === id) }; }
     if (!items.find(i => i.id === id)) return;
   }
   if (doRender && !it.renderKey) {
     it = { ...it, status: 'rendering' }; await save(it); stripSet(id, 'Render');
-    try { const b = await makeRender(it); const k = 'r_' + id; await putBlob(k, b); dropUrl(k); it = { ...items.find(i => i.id === id), renderKey: k }; stripThumb(id, b); }
+    try { const b = await makeRender(it); const k = 'r_' + id + '_' + Date.now().toString(36); await putBlob(k, b); dropUrl(k); Cloud.queueBlob(k); it = { ...items.find(i => i.id === id), renderKey: k }; stripThumb(id, b); }
     catch (e) { problem = problem || e.message; it = { ...items.find(i => i.id === id) }; }
     if (!it.id) return;
   }
@@ -170,7 +170,7 @@ async function work({ id, render: doRender }) {
 }
 async function addPhoto(blob) {
   const id = newId(), k = 'p_' + id;
-  await putBlob(k, blob);
+  await putBlob(k, blob); Cloud.queueBlob(k);
   const it = { id, photoKey: k, renderKey: '', item: '', category: 'Other', colour: '', season: 'All year', condition: 'Good', decision: 'Undecided', location: $('spot').value.trim(), notes: '', aiSuggest: '', aiReason: '', status: 'queued', added: Date.now(), read: false };
   await save(it);
   round++; $('capCount').textContent = `${round} saved this round`; stripAdd(id, blob);
@@ -244,11 +244,11 @@ $('vSwap').onclick = () => { showOrig = !showOrig; showPic(); };
 $('vRender').onclick = async () => {
   if (!current) return; if (!cfg().key) { $('vMsg').textContent = 'Add your OpenRouter key in Settings first.'; return; }
   const it = { ...current, renderKey: '', status: 'queued' };
-  if (current.renderKey) { await delBlob(current.renderKey); dropUrl(current.renderKey); }
+  if (current.renderKey) { await delBlob(current.renderKey); dropUrl(current.renderKey); Cloud.removeBlobs([current.renderKey]); }
   current = it; await save(it); $('vMsg').textContent = 'Making a render… about 4 US cents.'; enqueue(it.id, true);
 };
 async function download(key, name) {
-  const b = await getBlob(key); if (!b) return;
+  const b = (await getBlob(key)) || (await Cloud.fetchBlob(key)); if (!b) return;
   const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 const fname = (it, kind, b) => `${(it.item || 'piece').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').slice(0, 50) || 'piece'}-${kind}.${/png/.test(b && b.type || '') ? 'png' : 'jpg'}`;
@@ -259,6 +259,7 @@ $('delNo').onclick = () => { $('delConfirm').hidden = true; $('delBtn').hidden =
 $('delYes').onclick = async () => {
   const it = current; if (!it) return;
   await delItem(it.id); await delBlob(it.photoKey); dropUrl(it.photoKey); if (it.renderKey) { await delBlob(it.renderKey); dropUrl(it.renderKey); }
+  Cloud.removeItem(it);
   items = items.filter(i => i.id !== it.id); current = null; closeS($('viewSheet')); render();
 };
 
@@ -306,7 +307,7 @@ addEventListener('keydown', e => {
 // ---------- settings ----------
 function openSet() {
   const c = cfg(); $('s_key').value = c.key; $('s_key').type = 'password'; $('s_show').textContent = 'Show';
-  $('s_rmodel').value = c.rmodel; $('s_tmodel').value = c.tmodel; $('s_auto').checked = !!c.auto; $('sMsg').textContent = '';
+  $('s_rmodel').value = c.rmodel; $('s_tmodel').value = c.tmodel; $('s_auto').checked = !!c.auto; $('sMsg').textContent = ''; $('s_synckey').checked = !!LS.get('synckey', false); Cloud.showAuth();
   if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(s => { $('storeInfo').textContent = `Stored on this phone: about ${Math.round((s.usage || 0) / 1048576)} MB. Use Export everything now and then as a backup.`; }).catch(() => {});
   openS('setSheet');
 }
@@ -316,7 +317,8 @@ $('sForm').onsubmit = e => {
   e.preventDefault();
   const k = $('s_key').value.trim(); if (k) LS.set('key', k); else LS.del('key');
   LS.set('rmodel', $('s_rmodel').value.trim() || DEF.rmodel); LS.set('tmodel', $('s_tmodel').value.trim() || DEF.tmodel); LS.set('auto', $('s_auto').checked);
-  $('sMsg').textContent = 'Saved on this phone.'; warn(''); render();
+  LS.set('synckey', $('s_synckey').checked);
+  $('sMsg').textContent = Cloud.user ? 'Saved, on this phone and online.' : 'Saved on this phone.'; warn(''); render(); Cloud.pushSettings();
 };
 $('s_clear').onclick = () => { LS.del('key'); $('s_key').value = ''; $('sMsg').textContent = 'Key removed from this phone.'; };
 $('s_test').onclick = async () => {
@@ -344,7 +346,7 @@ $('exportBtn').onclick = async () => {
   $('footMsg').textContent = 'Packing…';
   const z = new JSZip();
   z.file('wardrobe.json', JSON.stringify({ version: 1, items }, null, 1)); z.file('wardrobe.csv', csv());
-  for (const it of items) { for (const k of [it.photoKey, it.renderKey].filter(Boolean)) { const b = await getBlob(k); if (b) z.file('images/' + k + (/png/.test(b.type) ? '.png' : '.jpg'), b); } }
+  for (const it of items) { for (const k of [it.photoKey, it.renderKey].filter(Boolean)) { const b = (await getBlob(k)) || (await Cloud.fetchBlob(k)); if (b) z.file('images/' + k + (/png/.test(b.type) ? '.png' : '.jpg'), b); } }
   const out = await z.generateAsync({ type: 'blob' });
   dlBlob(out, `wardrobe-backup-${new Date().toISOString().slice(0, 10)}.zip`); $('footMsg').textContent = 'Backup ready.';
 };
@@ -357,11 +359,151 @@ $('importFile').onchange = async e => {
     for (const it of j.items || []) {
       if (!it || typeof it.id !== 'string' || items.some(i => i.id === it.id)) continue;
       for (const k of [it.photoKey, it.renderKey].filter(Boolean)) { const ent = z.file('images/' + k + '.jpg') || z.file('images/' + k + '.png'); if (ent) await putBlob(k, new Blob([await ent.async('uint8array')], { type: ent.name.endsWith('.png') ? 'image/png' : 'image/jpeg' })); }
-      const clean = { ...it, status: '' }; await putItem(clean); items.push(clean); n++;
+      const clean = { ...it, status: '', updated: Date.now() }; await putItem(clean); items.push(clean); n++; Cloud.queueItem(clean.id); for (const k of [clean.photoKey, clean.renderKey].filter(Boolean)) Cloud.queueBlob(k);
     }
     items.sort((a, b) => b.added - a.added); render(); $('footMsg').textContent = `Restored ${n} piece${n === 1 ? '' : 's'}.`;
   } catch (err) { $('footMsg').textContent = 'That file is not a Wardrobe backup.'; }
 };
+
+
+// ---------- online sync (Supabase) ----------
+// The URL and publishable key below are public by design. Your data is protected by
+// sign-in and row level security: only your account can read or write it.
+const SB_URL = 'https://hssfkybqwcjbfbeaspca.supabase.co';
+const SB_KEY = 'sb_publishable_Sb6aKfsz9zDART4XB3CuNg_0UAgWYJC';
+const TRANSIENT = ['reading', 'rendering', 'queued'];
+const Cloud = {
+  sb: null, user: null, busy: false, pendItems: new Set(), pendBlobs: new Set(), timer: 0,
+  client() {
+    if (this.sb) return this.sb;
+    if (!window.supabase || !window.supabase.createClient) return null;
+    this.sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'wardrobe.auth' } });
+    return this.sb;
+  },
+  path(key) { return this.user.id + '/' + key; },
+  state(t) { $('syncState').textContent = t || ''; },
+  async init() {
+    for (let i = 0; i < 50 && !window.supabase; i++) await new Promise(r => setTimeout(r, 100));
+    const sb = this.client(); if (!sb) { this.state(''); return; }
+    const { data } = await sb.auth.getSession();
+    this.user = data && data.session ? data.session.user : null;
+    sb.auth.onAuthStateChange((_e, session) => { this.user = session ? session.user : null; this.showAuth(); });
+    this.pendItems = new Set(LS.get('pendItems', [])); this.pendBlobs = new Set(LS.get('pendBlobs', []));
+    this.showAuth();
+    if (this.user) await this.syncAll();
+    else this.state('Saved on this phone only. Sign in under Settings to keep it online.');
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && this.user) this.syncAll(); });
+    addEventListener('online', () => { if (this.user) this.flush(); });
+  },
+  showAuth() {
+    const on = !!this.user; $('syncOut').hidden = on; $('syncIn').hidden = !on;
+    $('a_who').textContent = on ? 'Signed in as ' + (this.user.email || 'you') + '. Your wardrobe syncs to all phones signed in to this account.' : '';
+  },
+  save() { LS.set('pendItems', [...this.pendItems]); LS.set('pendBlobs', [...this.pendBlobs]); },
+  queueItem(id) { this.pendItems.add(id); this.save(); this.later(); },
+  queueBlob(key) { this.pendBlobs.add(key); this.save(); this.later(); },
+  later() { if (!this.user) return; clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(), 1500); },
+  clean(it) { const d = { ...it }; if (TRANSIENT.includes(d.status)) d.status = ''; delete d.error; return d; },
+  async flush() {
+    if (!this.user || this.busy) return; this.busy = true;
+    try {
+      const sb = this.client();
+      for (const key of [...this.pendBlobs]) {
+        const b = await getBlob(key);
+        if (b) { const { error } = await sb.storage.from('wardrobe').upload(this.path(key), b, { upsert: true, contentType: b.type || 'image/jpeg' }); if (error) throw error; }
+        this.pendBlobs.delete(key); this.save();
+      }
+      const ids = [...this.pendItems];
+      if (ids.length) {
+        const rows = ids.map(id => items.find(i => i.id === id)).filter(Boolean).map(it => ({ id: it.id, user_id: this.user.id, data: this.clean(it), updated_at: new Date(it.updated || Date.now()).toISOString() }));
+        if (rows.length) { const { error } = await sb.from('items').upsert(rows, { onConflict: 'user_id,id' }); if (error) throw error; }
+        ids.forEach(id => this.pendItems.delete(id)); this.save();
+      }
+      const gone = LS.get('gone', []);
+      if (gone.length) {
+        const { error } = await sb.from('items').delete().in('id', gone.map(g => g.id)); if (error) throw error;
+        const paths = gone.flatMap(g => g.keys).map(k => this.path(k)); if (paths.length) await sb.storage.from('wardrobe').remove(paths);
+        LS.set('gone', []);
+      }
+      this.state('Synced online ✓');
+    } catch (e) { this.state('Not synced yet. It will try again when you are online.'); }
+    finally { this.busy = false; }
+  },
+  async syncAll() {
+    if (!this.user) return; this.state('Syncing…');
+    try {
+      const sb = this.client();
+      const { data, error } = await sb.from('items').select('id,data,updated_at');
+      if (error) throw error;
+      const remote = new Map((data || []).map(r => [r.id, r]));
+      const seen = new Set(LS.get('seen', []));
+      for (const r of remote.values()) {
+        const loc = items.find(i => i.id === r.id); const rt = Date.parse(r.updated_at) || 0;
+        if (!loc || (loc.updated || 0) < rt) { if (loc && TRANSIENT.includes(loc.status)) continue; await save({ ...r.data, id: r.id, updated: rt }, true); }
+        else if ((loc.updated || 0) > rt) this.pendItems.add(loc.id);
+        seen.add(r.id);
+      }
+      for (const it of [...items]) {
+        if (remote.has(it.id)) continue;
+        if (seen.has(it.id)) { // removed on another phone
+          await delItem(it.id); for (const k of [it.photoKey, it.renderKey].filter(Boolean)) { await delBlob(k); dropUrl(k); }
+          items = items.filter(i => i.id !== it.id); seen.delete(it.id);
+        } else { this.pendItems.add(it.id); for (const k of [it.photoKey, it.renderKey].filter(Boolean)) if (await getBlob(k)) this.pendBlobs.add(k); }
+      }
+      LS.set('seen', [...seen]); this.save(); render();
+      await this.pullSettings();
+      await this.flush();
+      LS.set('seen', [...new Set([...LS.get('seen', []), ...items.map(i => i.id)])]);
+    } catch (e) { this.state('Could not sync just now. Your pieces are still saved on this phone.'); }
+  },
+  async fetchBlob(key) {
+    if (!key || !this.user) return null;
+    try { const { data, error } = await this.client().storage.from('wardrobe').download(this.path(key)); if (error || !data) return null; await putBlob(key, data); return data; }
+    catch (e) { return null; }
+  },
+  removeBlobs(keys) { if (!this.user) return; this.client().storage.from('wardrobe').remove(keys.map(k => this.path(k))).catch(() => {}); },
+  removeItem(it) {
+    this.pendItems.delete(it.id); [it.photoKey, it.renderKey].forEach(k => this.pendBlobs.delete(k)); this.save();
+    const gone = LS.get('gone', []); gone.push({ id: it.id, keys: [it.photoKey, it.renderKey].filter(Boolean) }); LS.set('gone', gone);
+    this.later();
+  },
+  async pushSettings() {
+    if (!this.user) return; const c = cfg();
+    const data = { rmodel: c.rmodel, tmodel: c.tmodel, auto: !!c.auto, synckey: !!LS.get('synckey', false) };
+    if (data.synckey && c.key) data.key = c.key;
+    try { await this.client().from('user_settings').upsert({ user_id: this.user.id, data, updated_at: new Date().toISOString() }); } catch (e) {}
+  },
+  async pullSettings() {
+    const { data } = await this.client().from('user_settings').select('data').maybeSingle();
+    const d = data && data.data; if (!d) { await this.pushSettings(); return; }
+    if (d.rmodel) LS.set('rmodel', d.rmodel); if (d.tmodel) LS.set('tmodel', d.tmodel); if (typeof d.auto === 'boolean') LS.set('auto', d.auto);
+    LS.set('synckey', !!d.synckey); if (d.synckey && d.key && !cfg().key) { LS.set('key', d.key); warn(''); }
+  },
+  async signIn(create) {
+    const email = $('a_email').value.trim(), password = $('a_pass').value, m = $('aMsg');
+    if (!email || password.length < 8) { m.textContent = 'Type your email and a password of at least 8 characters.'; return; }
+    const sb = this.client(); if (!sb) { m.textContent = 'Still loading, try again in a moment.'; return; }
+    m.textContent = create ? 'Creating your account…' : 'Signing in…';
+    try {
+      if (create) {
+        const r = await fetch(SB_URL + '/functions/v1/owner-signup', { method: 'POST', headers: { 'Content-Type': 'application/json', 'apikey': SB_KEY }, body: JSON.stringify({ email, password }) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { m.textContent = j.error || 'Could not create the account.'; return; }
+      }
+      const { data, error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) { m.textContent = 'Sign in failed: ' + error.message; return; }
+      this.user = data.user; $('a_pass').value = ''; this.showAuth();
+      m.textContent = 'Signed in. Syncing your wardrobe…';
+      await this.syncAll(); await this.pushSettings();
+      m.textContent = 'Signed in and synced.';
+    } catch (e) { m.textContent = 'Could not reach the server. Check your connection.'; }
+  },
+  async signOut() { try { await this.client().auth.signOut(); } catch (e) {} this.user = null; this.showAuth(); this.state('Saved on this phone only. Sign in under Settings to keep it online.'); $('aMsg').textContent = 'Signed out. Your pieces stay on this phone.'; }
+};
+$('a_in').onclick = () => Cloud.signIn(false);
+$('a_new').onclick = () => Cloud.signIn(true);
+$('a_out').onclick = () => Cloud.signOut();
+$('a_sync').onclick = async () => { $('aMsg').textContent = 'Syncing…'; await Cloud.syncAll(); $('aMsg').textContent = $('syncState').textContent; };
 
 // ---------- boot ----------
 (async () => {
@@ -372,6 +514,7 @@ $('importFile').onchange = async e => {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   render();
   if (!cfg().key) warn('Add your OpenRouter key in Settings (⚙︎) so AI can fill in the details and make shop-style renders.');
+  Cloud.init();
 })();
 window.__wardrobe = { addPhoto, work, items: () => items };
 })();

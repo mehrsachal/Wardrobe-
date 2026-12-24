@@ -125,3 +125,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
 .pickmini input{position:absolute;inset:0;opacity:0}
 footer .ghost{color:var(--ink)}
 .ph img.render,.big.render,.dcard img.render{object-fit:contain;background:#fff}
+
+.sync{margin-top:20px;border-top:1px solid var(--line);padding-top:14px}.sync h3{margin:0 0 6px;font-size:18px}
+input[type=email],input[type=password]{border:1px solid var(--line);border-radius:10px;min-height:44px;padding:8px 10px;background:var(--card);font-size:16px;width:100%}
+#syncState{font-size:13px;margin-top:2px}
