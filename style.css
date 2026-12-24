@@ -141,3 +141,13 @@ input[type=email],input[type=password]{border:1px solid var(--line);border-radiu
 .favchip svg{width:16px;height:16px;stroke:currentColor}
 .favchip[aria-pressed=true] svg{fill:var(--acc);stroke:var(--acc)}
 .ph-h .hbtns{display:flex;gap:8px;flex:none}
+
+
+/* what to wear */
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.save:disabled{opacity:.6}
+.outfit{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
+.outfit h3{margin:0;font-size:18px}
+.opieces{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:8px;margin-top:10px}
+.opiece{border:0;padding:0 0 8px;background:var(--card);border-radius:12px;overflow:hidden;font-size:13px;font-weight:600;line-height:1.25;text-align:start;display:flex;flex-direction:column;gap:6px}
+.opiece>span:last-child{padding:0 8px}

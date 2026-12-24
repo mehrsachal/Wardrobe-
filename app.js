@@ -72,6 +72,7 @@ async function save(it, fromCloud) { if (!fromCloud) it.updated = Date.now(); co
 
 // ---------- grid ----------
 const HEART = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2 0 3.7 1.2 5 3 1.3-1.8 3-3 5-3 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"/></svg>';
+const TRANSIENT = ['reading', 'rendering', 'queued'];
 const STAT = { reading: 'Reading…', rendering: 'Making render…', queued: 'Waiting…', error: 'Needs a retry' };
 function chips() {
   const cc = {}, dc = {};
@@ -116,7 +117,7 @@ async function call(path, body) {
   let r;
   try {
     r = await fetch(API + path, { method: 'POST', headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json', 'X-Title': 'Wardrobe' }, body: JSON.stringify(body) });
-  } catch (e) { throw new ApiError('Could not reach OpenRouter. Check your connection.', 0); }
+  } catch (e) { throw new ApiError('Could not reach OpenRouter. Check your connection.', -1); }
   let j = null; try { j = await r.json(); } catch (e) {}
   if (!r.ok) {
     const m = j && j.error && (j.error.message || j.error);
@@ -127,19 +128,30 @@ async function call(path, body) {
   }
   return j;
 }
+// Ask the text model for a JSON object and parse it.
+async function askJson(content, temperature, max_tokens) {
+  const j = await call('/chat/completions', { model: cfg().tmodel, messages: [{ role: 'user', content }], temperature, max_tokens });
+  const t = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+  const text = Array.isArray(t) ? t.map(p => p.text || '').join('') : String(t || '');
+  const m = text.match(/\{[\s\S]*\}/);
+  try { return JSON.parse(m[0]); } catch (e) { throw new ApiError('The AI gave no usable answer. Try again.', 0); }
+}
 const pick = (v, list, d) => list.includes(v) ? v : d;
+const UNCLEAR = 'Unclear photo';
 const DETAILS = `You are cataloguing a man's wardrobe in Pakistan from one photo of a piece of clothing. Look at the main garment or item.
 Reply with only a JSON object, no other text:
 {"item":"short name, 2-5 words, e.g. Navy cotton polo shirt","category":one of ${JSON.stringify(CATS)},"colour":"main colour(s)","season":one of ${JSON.stringify(SEAS)},"condition":one of ${JSON.stringify(CONS)},"notes":"one short useful detail such as fabric, pattern or brand if visible, else empty","suggest":one of ["Keep","Donate","Repair"] based on visible wear and how wearable it looks,"reason":"under 10 words, why"}
-If you cannot see any clothing, use "item":"Unclear photo" and "category":"Other".`;
+If you cannot see any clothing, use "item":"${UNCLEAR}" and "category":"Other".`;
 async function readDetails(blob) {
+  if (!blob) throw new ApiError('The photo is not on this phone. Sign in and sync, then try again.', 0);
   const img = await toDataUrl(blob);
-  const j = await call('/chat/completions', { model: cfg().tmodel, messages: [{ role: 'user', content: [{ type: 'text', text: DETAILS }, { type: 'image_url', image_url: { url: img } }] }], temperature: 0.2, max_tokens: 400 });
-  const t = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
-  const text = Array.isArray(t) ? t.map(p => p.text || '').join('') : String(t || '');
-  const m = text.match(/\{[\s\S]*\}/); if (!m) throw new ApiError('The details model gave no answer.', 0);
-  const r = JSON.parse(m[0]);
-  return { item: String(r.item || '').slice(0, 60), category: pick(r.category, CATS, 'Other'), colour: String(r.colour || '').slice(0, 40), season: pick(r.season, SEAS, 'All year'), condition: pick(r.condition, CONS, 'Good'), notes: String(r.notes || '').slice(0, 120), aiSuggest: pick(r.suggest, ['Keep', 'Donate', 'Repair'], ''), aiReason: String(r.reason || '').slice(0, 80) };
+  const r = await askJson([{ type: 'text', text: DETAILS }, { type: 'image_url', image_url: { url: img } }], 0.2, 400);
+  return { item: String(r.item || '').trim().slice(0, 60) || UNCLEAR, category: pick(r.category, CATS, 'Other'), colour: String(r.colour || '').slice(0, 40), season: pick(r.season, SEAS, 'All year'), condition: pick(r.condition, CONS, 'Good'), notes: String(r.notes || '').slice(0, 120), aiSuggest: pick(r.suggest, ['Keep', 'Donate', 'Repair'], ''), aiReason: String(r.reason || '').slice(0, 80) };
+}
+// Add what the AI read without overwriting anything you typed. rename: replace the name too.
+function mergeDetails(x, f, rename) {
+  const keep = (k, blank) => x[k] && x[k] !== blank ? x[k] : f[k];
+  return { ...x, ...f, item: !x.item || (rename && f.item !== UNCLEAR) ? f.item : x.item, category: keep('category', 'Other'), colour: keep('colour'), season: keep('season', 'All year'), condition: keep('condition', 'Good'), notes: keep('notes'), read: true };
 }
 function renderPrompt(it) {
   return `Turn this photo into a professional online-shop product photo of the same garment${it.item ? ' (' + it.item + ')' : ''}. Keep the exact same item: same colours, fabric, pattern, prints, logos, badges, buttons, zips and pockets. Remove the background, hangers, hands, creases and clutter. Show it neatly laid flat or on an invisible mannequin, front view, centred, on a plain pure white studio background with soft even lighting and a gentle shadow. Square image. No text, no watermark, no model.`;
@@ -158,16 +170,29 @@ async function makeRender(it) {
 
 // ---------- pipeline ----------
 const queue = []; let running = 0;
-function enqueue(id, render) { if (!queue.some(q => q.id === id)) queue.push({ id, render }); pump(); }
+function enqueue(id, render, more) { const q = queue.find(q => q.id === id); if (q) { q.render = q.render || render; Object.assign(q, more); } else queue.push({ id, render, ...more }); pump(); }
+// Name every piece that has no name yet: photos taken without a key, offline, or whose reading failed.
+// Automatic runs try each piece once per visit, and leave recent pieces alone in case another phone is still working on them.
+const tried = new Set();
+const unnamed = () => items.filter(i => !i.item && i.photoKey && !TRANSIENT.includes(i.status));
+function nameMissing(all) {
+  if (!cfg().key || navigator.onLine === false) return;
+  for (const it of unnamed()) {
+    if (!all && (tried.has(it.id) || (Cloud.user && it.status !== 'error' && Date.now() - (it.updated || it.added) < 600000))) continue;
+    tried.add(it.id); enqueue(it.id, false, { naming: true });
+  }
+}
+// No key, credit or connection: stop the remaining naming jobs instead of failing them one by one.
+function stopNaming() { for (let i = queue.length - 1; i >= 0; i--) if (queue[i].naming && !queue[i].render) { tried.delete(queue[i].id); queue.splice(i, 1); } }
 function pump() { while (running < 2 && queue.length) { running++; const j = queue.shift(); work(j).finally(() => { running--; pump(); }); } }
-async function work({ id, render: doRender }) {
+async function work({ id, render: doRender, rename }) {
   let it = items.find(i => i.id === id); if (!it) return;
   const c = cfg(); let problem = '';
   if (!c.key) { it = { ...it, status: '' }; await save(it); warn('Saved on this phone. Add your OpenRouter key in Settings for AI details and renders.'); return; }
-  if (!it.read) {
+  if (!it.read || !it.item || rename) {
     it = { ...it, status: 'reading' }; await save(it); stripSet(id, 'Reading');
-    try { const f = await readDetails((await getBlob(it.photoKey)) || (await Cloud.fetchBlob(it.photoKey))); it = { ...items.find(i => i.id === id), ...f, read: true }; }
-    catch (e) { problem = e.message; it = { ...items.find(i => i.id === id) }; }
+    try { const f = await readDetails((await getBlob(it.photoKey)) || (await Cloud.fetchBlob(it.photoKey))); const x = items.find(i => i.id === id); if (!x) return; it = mergeDetails(x, f, rename); syncView(it); }
+    catch (e) { problem = e.message; if ([-1, 401, 402].includes(e.status)) stopNaming(); it = { ...items.find(i => i.id === id) }; }
     if (!items.find(i => i.id === id)) return;
   }
   if (doRender && !it.renderKey) {
@@ -179,7 +204,7 @@ async function work({ id, render: doRender }) {
   it.status = problem ? 'error' : ''; it.error = problem;
   await save(it); stripSet(id, problem ? '!' : '✓');
   if (problem) { $('capMsg').textContent = problem; warn(problem); }
-  if (current && current.id === id && $('viewSheet').classList.contains('open')) { current = it; showPic(); $('vMsg').textContent = problem; }
+  syncView(it); if (current && current.id === id) $('vMsg').textContent = problem;
 }
 async function addPhoto(blob) {
   const id = newId(), k = 'p_' + id;
@@ -243,19 +268,31 @@ function openView(id) {
   showOrig = false; showPic();
   $('vTitle').textContent = current.item || 'Unnamed piece'; favBtn();
   vDec = current.decision || 'Undecided'; seg($('v_dec'), vDec, d => { vDec = d; saveView(); });
-  $('v_item').value = current.item || ''; $('v_cat').value = current.category || 'Other'; $('v_col').value = current.colour || ''; $('v_sea').value = current.season || 'All year'; $('v_con').value = current.condition || 'Good'; $('v_loc').value = current.location || ''; $('v_note').value = current.notes || '';
+  for (const [f, k, d] of FIELDS) $(f).value = current[k] || d;
   $('vMsg').textContent = current.status === 'error' ? current.error || '' : (STAT[current.status] || '');
   $('delConfirm').hidden = true; $('delBtn').hidden = false;
   openS('viewSheet');
 }
+// The AI finished while this piece is open: show the new details, but keep anything you are typing.
+const FIELDS = [['v_item', 'item', ''], ['v_cat', 'category', 'Other'], ['v_col', 'colour', ''], ['v_sea', 'season', 'All year'], ['v_con', 'condition', 'Good'], ['v_loc', 'location', ''], ['v_note', 'notes', '']];
+function syncView(it) {
+  if (!current || current.id !== it.id || !$('viewSheet').classList.contains('open')) return;
+  for (const [id, k, d] of FIELDS) if ($(id).value === (current[k] || d)) $(id).value = it[k] || d;
+  current = it; $('vTitle').textContent = it.item || 'Unnamed piece'; showPic();
+}
 async function saveView() {
   if (!current) return;
-  const it = { ...current, decision: vDec, item: $('v_item').value.trim(), category: $('v_cat').value, colour: $('v_col').value.trim(), season: $('v_sea').value, condition: $('v_con').value, location: $('v_loc').value.trim(), notes: $('v_note').value.trim() };
+  const it = { ...(items.find(i => i.id === current.id) || current), decision: vDec, item: $('v_item').value.trim(), category: $('v_cat').value, colour: $('v_col').value.trim(), season: $('v_sea').value, condition: $('v_con').value, location: $('v_loc').value.trim(), notes: $('v_note').value.trim() };
   current = it; await save(it); $('vTitle').textContent = it.item || 'Unnamed piece'; $('vMsg').textContent = 'Saved.';
 }
 $('vForm').onsubmit = e => { e.preventDefault(); saveView(); };
 $('vFav').onclick = () => { if (current) toggleFav(current.id); };
 $('vSwap').onclick = () => { showOrig = !showOrig; showPic(); };
+$('vName').onclick = () => {
+  if (!current) return; if (!cfg().key) { $('vMsg').textContent = 'Add your OpenRouter key in Settings first.'; return; }
+  if (TRANSIENT.includes((items.find(i => i.id === current.id) || current).status)) { $('vMsg').textContent = 'Still working on this piece. Try again in a moment.'; return; }
+  $('vMsg').textContent = 'Reading the photo…'; enqueue(current.id, false, { rename: true });
+};
 $('vRender').onclick = async () => {
   if (!current) return; if (!cfg().key) { $('vMsg').textContent = 'Add your OpenRouter key in Settings first.'; return; }
   const it = { ...current, renderKey: '', status: 'queued' };
@@ -319,6 +356,65 @@ addEventListener('keydown', e => {
   else if (e.key === 'Escape') document.querySelectorAll('.sheet.open').forEach(closeS);
 });
 
+// ---------- what to wear ----------
+const OCCS = ['Everyday', 'Office', 'Smart dinner', 'Wedding or formal', 'Eid or Friday prayers', 'Sport', 'Travel', 'At home'];
+const WEATHERS = ['Hot', 'Mild', 'Cold', 'Rainy'];
+let wOcc = OCCS[0], wWeather = '', wShown = [], wBusy = false;
+const wearable = () => items.filter(i => i.item && i.item !== UNCLEAR && !['Donate', 'Repair'].includes(i.decision) && i.condition !== 'Damaged');
+function wearChips() {
+  const row = (list, on) => list.map(v => `<button class="chip" type="button" data-v="${esc(v)}" aria-pressed="${v === on}">${esc(v)}</button>`).join('');
+  $('wOcc').innerHTML = row(OCCS, wOcc); $('wWeather').innerHTML = row(WEATHERS, wWeather);
+}
+function openWear() {
+  if (!wWeather) { const m = new Date().getMonth(); wWeather = m === 11 || m < 2 ? 'Cold' : m > 3 && m < 9 ? 'Hot' : 'Mild'; }
+  wearChips(); if (!wBusy) $('wMsg').textContent = ''; openS('wearSheet');
+}
+$('wearBtn').onclick = openWear;
+// A new occasion or weather starts a fresh round, so earlier outfits may be suggested again.
+$('wOcc').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { wOcc = b.dataset.v; wShown = []; wearChips(); } };
+$('wWeather').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { wWeather = b.dataset.v; wShown = []; wearChips(); } };
+function wearPrompt(list, extra) {
+  const rows = list.map((i, n) => [n + 1, i.item, i.category, i.colour, i.season, i.condition, i.notes, i.fav ? 'favourite' : ''].join(' | ')).join('\n');
+  const shown = wShown.map(o => o.map(id => list.findIndex(i => i.id === id) + 1).filter(Boolean)).filter(o => o.length).map(o => '[' + o.join(',') + ']').join(' ');
+  return `You are a personal stylist for a man in Pakistan. Suggest up to 3 different outfits using only pieces from his wardrobe below.
+Occasion: ${wOcc}. Weather: ${wWeather}.${extra ? '\nHe also says: ' + extra : ''}
+Each outfit must be complete enough to wear: a top and a bottom, or a full suit or shalwar kameez, plus shoes, a layer and accessories when the wardrobe has suitable ones. Match colours, formality and weather. Prefer favourites when they fit. Never use two pieces that do the same job. If fewer than 3 good outfits are possible, give fewer.${shown ? '\nAlready suggested, do not repeat: ' + shown : ''}
+Wardrobe (number | name | category | colour | season | condition | notes | favourite):
+${rows}
+Reply with only a JSON object, no other text:
+{"outfits":[{"title":"2-4 words","pieces":[numbers from the list],"why":"under 20 words, why it works"}]}
+If nothing suitable is possible, reply {"outfits":[]}.`;
+}
+$('wForm').onsubmit = async e => {
+  e.preventDefault(); if (wBusy) return;
+  const m = $('wMsg');
+  if (!cfg().key) { m.textContent = 'Add your OpenRouter key in Settings first.'; return; }
+  const list = wearable();
+  if (list.length < 2) { m.textContent = 'Not enough pieces yet. Outfits use named pieces that are not marked Donate, Repair or Damaged.'; return; }
+  wBusy = true; $('wGo').disabled = true; m.textContent = 'Choosing from your wardrobe…';
+  try {
+    const r = await askJson(wearPrompt(list, $('w_note').value.trim()), 0.8, 2000);
+    const known = new Set(wShown.map(o => [...o].sort().join())), outfits = [];
+    for (const o of Array.isArray(r.outfits) ? r.outfits : []) {
+      const ids = [...new Set((o && Array.isArray(o.pieces) ? o.pieces : []).map(n => list[Number(n) - 1]).filter(Boolean).map(i => i.id))];
+      const sig = [...ids].sort().join(); if (!ids.length || known.has(sig)) continue;
+      known.add(sig); wShown.push(ids); outfits.push({ title: String(o.title || 'Outfit').slice(0, 60), why: String(o.why || '').slice(0, 200), ids });
+    }
+    if (!outfits.length) { m.textContent = wShown.length ? 'No more new outfits for this. Try another occasion or weather.' : 'Nothing in your wardrobe suits this yet. Try another occasion or weather.'; return; }
+    await drawWear(outfits); m.textContent = 'Tap a piece to open it. Tap Suggest outfits again for different ideas.';
+  } catch (err) { m.textContent = err instanceof ApiError ? err.message : 'Something went wrong. Try again.'; }
+  finally { wBusy = false; $('wGo').disabled = false; }
+};
+async function drawWear(outfits) {
+  const html = await Promise.all(outfits.map(async o => {
+    const its = o.ids.map(id => items.find(i => i.id === id)).filter(Boolean);
+    const pics = await Promise.all(its.map(i => urlFor(i.renderKey || i.photoKey)));
+    return `<section class="outfit"><h3>${esc(o.title)}</h3><p class="small">${esc(o.why)}</p><div class="opieces">${its.map((i, n) => `<button type="button" class="opiece" data-id="${esc(i.id)}"><span class="ph">${pics[n] ? `<img class="${i.renderKey ? 'render' : ''}" alt="" src="${esc(pics[n])}">` : 'No photo'}</span><span>${esc(i.item)}</span></button>`).join('')}</div></section>`;
+  }));
+  $('wOut').innerHTML = html.join('');
+}
+$('wOut').onclick = e => { const b = e.target.closest('[data-id]'); if (b) openView(b.dataset.id); };
+
 // ---------- settings ----------
 function openSet() {
   const c = cfg(); $('s_key').value = c.key; $('s_key').type = 'password'; $('s_show').textContent = 'Show';
@@ -333,7 +429,7 @@ $('sForm').onsubmit = e => {
   const k = $('s_key').value.trim(); if (k) LS.set('key', k); else LS.del('key');
   LS.set('rmodel', $('s_rmodel').value.trim() || DEF.rmodel); LS.set('tmodel', $('s_tmodel').value.trim() || DEF.tmodel); LS.set('auto', $('s_auto').checked);
   LS.set('synckey', $('s_synckey').checked);
-  $('sMsg').textContent = Cloud.user ? 'Saved, on this phone and online.' : 'Saved on this phone.'; warn(''); render(); Cloud.pushSettings();
+  $('sMsg').textContent = Cloud.user ? 'Saved, on this phone and online.' : 'Saved on this phone.'; warn(''); render(); Cloud.pushSettings(); nameMissing(true);
 };
 $('s_clear').onclick = () => { LS.del('key'); $('s_key').value = ''; $('sMsg').textContent = 'Key removed from this phone.'; };
 $('s_test').onclick = async () => {
@@ -350,7 +446,8 @@ $('s_test').onclick = async () => {
 };
 
 // ---------- bulk render, export, import ----------
-function updRenderAll() { const n = items.filter(i => !i.renderKey && !['reading', 'rendering', 'queued'].includes(i.status)).length; const b = $('renderAllBtn'); b.hidden = !n || !cfg().key; b.textContent = `Make missing renders (${n}, about $${(n * 0.04).toFixed(2)})`; }
+function updRenderAll() { const n = items.filter(i => !i.renderKey && !['reading', 'rendering', 'queued'].includes(i.status)).length; const b = $('renderAllBtn'); b.hidden = !n || !cfg().key; b.textContent = `Make missing renders (${n}, about $${(n * 0.04).toFixed(2)})`; const u = unnamed().length; $('nameAllBtn').hidden = !u || !cfg().key; $('nameAllBtn').textContent = `Name unnamed pieces (${u})`; }
+$('nameAllBtn').onclick = () => nameMissing(true);
 $('renderAllBtn').onclick = async () => { for (const it of items.filter(i => !i.renderKey && !['reading', 'rendering', 'queued'].includes(i.status))) { const x = { ...it, status: 'queued' }; await save(x); enqueue(x.id, true); } };
 const csvQ = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
 function csv() { const cols = ['Item', 'Category', 'Colour', 'Season', 'Condition', 'Decision', "Where it's kept", 'Notes', 'AI suggestion', 'Added', 'Favourite']; return [cols, ...items.map(i => [i.item, i.category, i.colour, i.season, i.condition, i.decision, i.location, i.notes, i.aiSuggest, new Date(i.added).toLocaleDateString(), i.fav ? 'Yes' : ''])].map(r => r.map(csvQ).join(',')).join('\n'); }
@@ -386,7 +483,6 @@ $('importFile').onchange = async e => {
 // sign-in and row level security: only your account can read or write it.
 const SB_URL = 'https://hssfkybqwcjbfbeaspca.supabase.co';
 const SB_KEY = 'sb_publishable_Sb6aKfsz9zDART4XB3CuNg_0UAgWYJC';
-const TRANSIENT = ['reading', 'rendering', 'queued'];
 const Cloud = {
   sb: null, user: null, busy: false, pendItems: new Set(), pendBlobs: new Set(), timer: 0,
   client() {
@@ -408,7 +504,7 @@ const Cloud = {
     if (this.user) await this.syncAll();
     else this.state('Saved on this phone only. Sign in under Settings to keep it online.');
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && this.user) this.syncAll(); });
-    addEventListener('online', () => { if (this.user) this.flush(); });
+    addEventListener('online', () => { if (this.user) this.flush(); nameMissing(); });
   },
   showAuth() {
     const on = !!this.user; $('syncOut').hidden = on; $('syncIn').hidden = !on;
@@ -469,6 +565,7 @@ const Cloud = {
       await this.pullSettings();
       await this.flush();
       LS.set('seen', [...new Set([...LS.get('seen', []), ...items.map(i => i.id)])]);
+      nameMissing();
     } catch (e) { this.state('Could not sync just now. Your pieces are still saved on this phone.'); }
   },
   async fetchBlob(key) {
@@ -535,7 +632,7 @@ $('a_sync').onclick = async () => { $('aMsg').textContent = 'Syncing…'; await 
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   render();
   if (!cfg().key) warn('Add your OpenRouter key in Settings (⚙︎) so AI can fill in the details and make shop-style renders.');
-  Cloud.init();
+  Cloud.init().catch(() => {}).then(() => nameMissing());
 })();
 window.__wardrobe = { addPhoto, work, items: () => items };
 })();

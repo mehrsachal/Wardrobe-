@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=fav1">
+<link rel="stylesheet" href="style.css?v=wear1">
 </head>
 <body>
 <header><div class="wrap">
@@ -25,6 +25,7 @@
     </div>
     <div class="hbtns">
       <button class="add" id="capBtn" type="button">Start snapping</button>
+      <button class="add light" id="wearBtn" type="button">What to wear</button>
       <button class="add light" id="decBtn" type="button">Decide</button>
       <button class="gear" id="setBtn" type="button" aria-label="Settings">⚙︎</button>
     </div>
@@ -45,6 +46,7 @@
 </div></main>
 
 <footer><div class="wrap">
+  <button class="ghost" id="nameAllBtn" type="button" hidden>Name unnamed pieces</button>
   <button class="ghost" id="renderAllBtn" type="button" hidden>Make missing renders</button>
   <button class="ghost" id="exportBtn" type="button">Export everything</button>
   <button class="ghost" id="csvBtn" type="button">Export list (CSV)</button>
@@ -81,12 +83,27 @@
   <div class="dbtns" id="dbtns"><button class="d" data-d="Donate">Donate</button><button class="r" data-d="Repair">Repair</button><button data-d="skip">Skip</button><button class="k" data-d="Keep">Keep</button></div>
 </div>
 
+<!-- what to wear (before the detail sheet, so a piece opens on top of it) -->
+<div class="sheet" id="wearSheet" role="dialog" aria-modal="true" aria-labelledby="wTitle">
+  <div class="panel">
+    <div class="ph-h"><h2 id="wTitle">What to wear</h2><button class="x" type="button" data-close aria-label="Close">×</button></div>
+    <form id="wForm">
+      <div role="group" aria-label="Occasion"><span class="lbl">Occasion</span><div class="chips" id="wOcc"></div></div>
+      <div role="group" aria-label="Weather"><span class="lbl">Weather</span><div class="chips" id="wWeather"></div></div>
+      <label>Anything else?<input type="text" id="w_note" maxlength="200" placeholder="e.g. with my brown shoes (optional)" autocomplete="off"></label>
+      <button class="save" type="submit" id="wGo">Suggest outfits</button>
+      <p class="msg" id="wMsg" role="status"></p>
+    </form>
+    <div id="wOut"></div>
+  </div>
+</div>
+
 <!-- detail -->
 <div class="sheet" id="viewSheet" role="dialog" aria-modal="true" aria-labelledby="vTitle">
   <div class="panel">
     <div class="ph-h"><h2 id="vTitle"></h2><div class="hbtns"><button class="vfav" type="button" id="vFav" aria-pressed="false" aria-label="Add to favourites"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2 0 3.7 1.2 5 3 1.3-1.8 3-3 5-3 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"/></svg></button><button class="x" type="button" data-close aria-label="Close">×</button></div></div>
     <img class="big" id="vImg" alt="">
-    <div class="acts"><button class="ghost" type="button" id="vSwap" hidden>Show original photo</button><button class="ghost" type="button" id="vRender">Make a new render</button></div>
+    <div class="acts"><button class="ghost" type="button" id="vSwap" hidden>Show original photo</button><button class="ghost" type="button" id="vRender">Make a new render</button><button class="ghost" type="button" id="vName">Name it with AI</button></div>
     <p class="msg" id="vMsg" role="status"></p>
     <div style="margin-top:6px"><span class="lbl">Decision</span><div class="seg" id="v_dec"></div></div>
     <form id="vForm">
@@ -120,7 +137,7 @@
       </label>
       <p class="small">Your key is saved only in this browser on this phone. It is never put in the app's code or sent anywhere except OpenRouter. Make one at openrouter.ai, under Keys.</p>
       <label>Render model<input type="text" id="s_rmodel" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-      <label>Details model (reads the photo)<input type="text" id="s_tmodel" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label>Details model (names pieces, suggests outfits)<input type="text" id="s_tmodel" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
       <label class="chk"><input type="checkbox" id="s_auto"> Make a render for each new photo automatically</label>
       <div class="cost"><b>Rough cost:</b> about 4 US cents per render with the default render model, so about $8 for 200 pieces. Reading the details costs a small fraction of a cent per photo. OpenRouter takes it from the credit you add there.</div>
       <div class="acts"><button class="save" type="submit">Save settings</button><button class="ghost" type="button" id="s_test">Test key</button><button class="ghost danger" type="button" id="s_clear">Remove key</button></div>
@@ -149,6 +166,6 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" defer></script>
-<script src="app.js?v=fav1" defer></script>
+<script src="app.js?v=wear1" defer></script>
 </body>
 </html>
