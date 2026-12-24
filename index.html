@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wardrobe</title>
+<meta name="description" content="A personal wardrobe app: snap clothes, AI fills the details and makes a shop-style product render, swipe to keep, donate or repair.">
+<meta name="theme-color" content="#2b1838">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Wardrobe">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wrap">
+  <div class="top">
+    <div>
+      <h1>Wardrobe</h1>
+      <p class="sub" id="sub">Snap your clothes. AI names them and makes a shop-style picture.</p>
+    </div>
+    <div class="hbtns">
+      <button class="add" id="capBtn" type="button">Start snapping</button>
+      <button class="add light" id="decBtn" type="button">Decide</button>
+      <button class="gear" id="setBtn" type="button" aria-label="Settings">⚙︎</button>
+    </div>
+  </div>
+  <div class="stats" id="stats"></div>
+</div></header>
+
+<div class="bar"><div class="wrap">
+  <div class="row" id="catRow"></div>
+  <div class="row" id="decRow"></div>
+</div></div>
+
+<main><div class="wrap">
+  <p class="warn" id="warn" hidden></p>
+  <div class="row" style="margin-bottom:12px"><input class="search" id="q" type="search" placeholder="Search by name, colour or place" aria-label="Search"></div>
+  <p class="note" id="count"></p>
+  <div class="grid" id="grid"></div>
+</div></main>
+
+<footer><div class="wrap">
+  <button class="ghost" id="renderAllBtn" type="button" hidden>Make missing renders</button>
+  <button class="ghost" id="exportBtn" type="button">Export everything</button>
+  <button class="ghost" id="csvBtn" type="button">Export list (CSV)</button>
+  <label class="ghost filebtn">Restore a backup<input type="file" id="importFile" accept=".zip,application/zip"></label>
+  <span id="footMsg"></span>
+</div></footer>
+
+<!-- capture -->
+<div class="cap" id="cap" role="dialog" aria-modal="true" aria-label="Capture">
+  <div class="cap-top"><b id="capCount">0 saved this round</b><button type="button" id="capDone">Done</button></div>
+  <label class="spot">Kept in<input type="text" id="spot" placeholder="e.g. Bedroom cupboard (optional)" autocomplete="off"></label>
+  <div class="view">
+    <video id="vid" playsinline muted autoplay hidden></video>
+    <div class="flash" id="flash"></div>
+    <div class="fallback" id="fb" hidden>
+      <p id="fbTxt"></p>
+      <label class="bigbtn">Take a photo<input type="file" accept="image/*" capture="environment" id="snapFile"></label>
+      <label class="bigbtn alt">Pick many from Photos<input type="file" accept="image/*" multiple id="manyFile"></label>
+    </div>
+  </div>
+  <p class="capmsg" id="capMsg" role="status"></p>
+  <div class="cap-bot">
+    <div class="strip" id="strip"></div>
+    <label class="pickmini" title="Pick from Photos">+<input type="file" accept="image/*" multiple id="manyFile2" aria-label="Pick from Photos"></label>
+    <button class="shutter" id="shutter" type="button" aria-label="Take photo" hidden></button>
+  </div>
+</div>
+
+<!-- decide -->
+<div class="dec" id="dec" role="dialog" aria-modal="true" aria-label="Decide">
+  <div class="cap-top"><b id="decCount"></b><button type="button" id="decUndo" hidden>Undo</button><button type="button" id="decDone">Done</button></div>
+  <div class="dstage" id="dstage"></div>
+  <p class="dhint" id="dhint">Swipe right to keep, left to donate, up to repair</p>
+  <div class="dbtns" id="dbtns"><button class="d" data-d="Donate">Donate</button><button class="r" data-d="Repair">Repair</button><button data-d="skip">Skip</button><button class="k" data-d="Keep">Keep</button></div>
+</div>
+
+<!-- detail -->
+<div class="sheet" id="viewSheet" role="dialog" aria-modal="true" aria-labelledby="vTitle">
+  <div class="panel">
+    <div class="ph-h"><h2 id="vTitle"></h2><button class="x" type="button" data-close aria-label="Close">×</button></div>
+    <img class="big" id="vImg" alt="">
+    <div class="acts"><button class="ghost" type="button" id="vSwap" hidden>Show original photo</button><button class="ghost" type="button" id="vRender">Make a new render</button></div>
+    <p class="msg" id="vMsg" role="status"></p>
+    <div style="margin-top:6px"><span class="lbl">Decision</span><div class="seg" id="v_dec"></div></div>
+    <form id="vForm">
+      <label>Item<input type="text" id="v_item" autocomplete="off"></label>
+      <div class="two"><label>Category<select id="v_cat"></select></label><label>Colour<input type="text" id="v_col" autocomplete="off"></label></div>
+      <div class="two"><label>Season<select id="v_sea"></select></label><label>Condition<select id="v_con"></select></label></div>
+      <label>Where it's kept<input type="text" id="v_loc" autocomplete="off"></label>
+      <label>Notes<textarea id="v_note"></textarea></label>
+      <button class="save" type="submit">Save changes</button>
+    </form>
+    <div class="acts">
+      <button class="ghost" type="button" id="dlOrig">Save original</button>
+      <button class="ghost" type="button" id="dlRender" hidden>Save render</button>
+      <button class="ghost danger" type="button" id="delBtn">Remove</button>
+    </div>
+    <div class="acts" id="delConfirm" hidden>
+      <span class="full">This deletes the piece and its pictures from this phone. Export first if you want a copy.</span>
+      <button class="ghost danger" type="button" id="delYes">Yes, remove it</button>
+      <button class="ghost" type="button" id="delNo">Keep it</button>
+    </div>
+  </div>
+</div>
+
+<!-- settings -->
+<div class="sheet" id="setSheet" role="dialog" aria-modal="true" aria-labelledby="sTitle">
+  <div class="panel">
+    <div class="ph-h"><h2 id="sTitle">Settings</h2><button class="x" type="button" data-close aria-label="Close">×</button></div>
+    <form id="sForm">
+      <label>OpenRouter API key
+        <div class="keyrow"><input type="password" id="s_key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-or-…"><button class="ghost" type="button" id="s_show">Show</button></div>
+      </label>
+      <p class="small">Your key is saved only in this browser on this phone. It is never put in the app's code or sent anywhere except OpenRouter. Make one at openrouter.ai, under Keys.</p>
+      <label>Render model<input type="text" id="s_rmodel" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label>Details model (reads the photo)<input type="text" id="s_tmodel" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label class="chk"><input type="checkbox" id="s_auto"> Make a render for each new photo automatically</label>
+      <div class="cost"><b>Rough cost:</b> about 4 US cents per render with the default render model, so about $8 for 200 pieces. Reading the details costs a small fraction of a cent per photo. OpenRouter takes it from the credit you add there.</div>
+      <div class="acts"><button class="save" type="submit">Save settings</button><button class="ghost" type="button" id="s_test">Test key</button><button class="ghost danger" type="button" id="s_clear">Remove key</button></div>
+      <p class="msg" id="sMsg" role="status"></p>
+    </form>
+    <p class="small" id="storeInfo"></p>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>
